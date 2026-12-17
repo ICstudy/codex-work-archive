@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>本地对话 · Codex Work Archive</title>
+<style>
+:root{--paper:#f7f7f3;--card:#fff;--ink:#213833;--muted:#586c65;--line:#dce2dc;--green:#126451;--mint:#e6f2ed;--hot:#9e4e19;--cream:#fcf2e3;--shadow:0 14px 40px #1534270a;--r:16px}
+*{box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);margin:0;font:15px/1.65 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:8px 15px;font-size:14px;font-weight:550;line-height:1.5}
+button:hover:not(:disabled){border-color:var(--green);color:var(--green)}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #4b9d88;outline-offset:2px}
+button:disabled{opacity:.47;cursor:default}
+.primary{background:var(--green);color:white;border-color:transparent}
+.primary:hover:not(:disabled){background:#095140;color:white;border-color:transparent}
+.ghost{border-color:transparent;background:transparent;color:var(--muted)}
+input:not([type=checkbox]),textarea{background:var(--card);border:1px solid var(--line);border-radius:9px;width:100%;padding:9px 11px;font-size:15px}
+textarea{resize:vertical;vertical-align:top;min-height:80px}
+input[type=checkbox]{accent-color:var(--green);margin:5px 8px 0 0;min-width:17px;height:17px}
+h1,h2,h3,p{margin:0}
+h1,h2,h3{line-height:1.34}
+h2{font-size:21px}h3{font-size:16px}
+small,.muted{color:var(--muted);font-size:13px}
+strong{font-weight:650}
+[hidden]{display:none!important}
+header{border-bottom:1px solid var(--line);background:var(--card)}
+.bar,.max{max-width:1420px;margin:auto}
+.bar,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bar{min-height:73px;padding:12px 4%}
+.brand,.actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.logo{display:flex;justify-content:center;align-items:center;gap:3px;background:var(--green);border-radius:10px;height:36px;width:36px}
+.logo i{height:18px;width:4px;background:#fff;border-radius:2px;transform:skew(-12deg)}
+.logo i:last-child{height:11px;align-self:flex-end;margin-bottom:9px;background:#bfe6b8}
+.brand strong{font-size:17px;letter-spacing:-.4px}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#49a483;margin-right:6px;vertical-align:2px}
+.max{padding:24px 4%}
+#landing{max-width:990px;margin:clamp(15px,7vh,90px) auto 0}
+.kicker{font-size:13px;letter-spacing:1px;font-weight:650;color:var(--green)}
+h1{font-size:clamp(31px,4.2vw,56px);letter-spacing:-1.5px;font-weight:650;margin:13px 0 16px}
+.lead{font-size:17px;max-width:680px;color:var(--muted)}
+#landing .actions{margin:26px 0 46px}
+#landing button{font-size:15px;padding:11px 20px}
+.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:20px 0}
+.step,.panel,dialog{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow)}
+.step{padding:22px;min-height:188px}
+.step b,.tag{font:600 12px/1.5 ui-monospace,monospace;color:var(--green);background:var(--mint);border-radius:6px;padding:4px 8px}
+.step h3{margin:16px 0 8px}
+.step p{color:var(--muted);font-size:14px}
+code{font:13px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}
+.notice{background:var(--cream);color:var(--hot);padding:11px 16px;border-radius:10px;font-size:14px}
+#status{margin-bottom:18px}
+#workspace{display:grid;grid-template-columns:minmax(234px,27%) minmax(0,1fr);gap:18px}
+.panel{min-width:0;display:flex;flex-direction:column;height:calc(100dvh - 155px);min-height:470px;overflow:hidden}
+.panel-head{padding:19px 22px;border-bottom:1px solid var(--line)}
+#search{margin-top:16px;background:var(--paper)}
+#results,#thread{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+#results{padding:8px;flex:1}
+#results button{display:block;width:100%;border-color:transparent;text-align:left;margin-bottom:4px;padding:13px}
+#results button[aria-pressed=true]{background:var(--mint);color:var(--green)}
+#results strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#results small{display:block;margin-top:4px;font-size:12px}
+#results p{padding:16px}
+.foot{border-top:1px solid var(--line);padding:10px 16px}
+#conversation h2{font-size:18px;overflow-wrap:anywhere}
+#conversation .panel-head .row{align-items:flex-start}
+#conversation .actions{flex-shrink:0}
+#thread{padding:4px 6% 26px;flex:1}
+article{padding:22px 0;border-bottom:1px solid var(--line);content-visibility:auto;contain-intrinsic-size:auto 150px}
+article:last-child{border:0}
+article .who{font-size:13px;display:flex;align-items:center;gap:10px;color:var(--muted)}
+article b{color:var(--green)}
+article p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px;line-height:1.85;margin:9px 0 0}
+article.user p{padding:14px 17px;background:var(--mint);border-radius:4px 12px 12px 12px}
+mark{color:#593100;background:#ffe292;border-radius:3px}
+#context{margin:12px 0 0}
+#matches{display:flex;align-items:center;gap:8px}
+#matches button{padding:4px 10px}
+dialog{width:680px;max-width:96vw;color:var(--ink);max-height:92dvh;padding:0}
+dialog::backdrop{background:#101b1a75}
+dialog .panel-head{position:sticky;top:0;background:var(--card);z-index:1}
+.sheet{padding:20px 24px}
+.field{display:block;margin-top:14px;font-weight:600;font-size:14px}
+.field input,.field textarea{font-weight:400;margin-top:5px}
+.split{display:grid;grid-template-columns:minmax(0,1fr) 180px;gap:14px}
+#check{display:flex;align-items:flex-start;margin:14px 0;font-size:14px}
+#target{overflow-wrap:anywhere;color:var(--green);font-size:13px;margin:12px 0 3px}
+#preview{min-height:265px;font:13px/1.65 ui-monospace,monospace;background:var(--paper)}
+#formHint{margin:10px 0 0;font-size:14px;color:var(--hot)}
+#composer .actions{justify-content:flex-end}
+@media(max-width:850px){
+.bar{flex-wrap:wrap}.bar .muted{display:none}.steps{grid-template-columns:1fr}.step{min-height:0}
+#landing{margin-top:22px}#landing .actions{margin:20px 0 28px}
+#workspace{display:block}.panel{min-height:0;height:auto}.max{padding:16px 4%}
+#sidebar{margin-bottom:14px}#results{max-height:155px;flex:auto}#search{margin-top:9px}
+#conversation{height:75dvh;min-height:480px}#conversation .panel-head .row{flex-wrap:wrap}
+.panel-head,.sheet{padding:14px 16px}.split{display:block}
+}
+@media(prefers-color-scheme:dark){
+:root{--paper:#15211e;--card:#1c2c28;--ink:#e3eeea;--muted:#adc4bb;--line:#374c45;--green:#96dec2;--mint:#26463c;--hot:#f3c899;--cream:#3e3325}
+.primary,.logo{background:#176e58}
+}
+</style>
+</head>
+<body spellcheck="false">
+<header>
+  <div class="bar">
+    <div class="brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span><strong>Codex Work Archive</strong><span class="muted">v0.1.0</span></div>
+    <div class="actions"><span class="muted"><i class="dot"></i>本地离线</span><button id="reset" class="ghost" hidden>清空页面</button><button id="open" hidden>更换文件</button><button id="newNote">整理项目交接</button></div>
+  </div>
+</header>
+<main class="max">
+  <p class="notice" id="status" role="status" hidden></p>
+  <input id="picker" type="file" multiple accept=".md" hidden>
+  <section id="landing">
+    <div class="kicker">私人对话归档　/　阅读与交接</div>
+    <h1>上一次，为什么选了这一版？</h1>
+    <p class="lead">找回当时的原话，核对最后的决定。带走几行小结，原对话留在本机。</p>
+    <div class="actions"><button class="primary" id="choose">选择聊天文件</button><button id="demo">试读虚构示例</button></div>
+    <h2>第一次使用</h2>
+    <div class="steps">
+      <section class="step"><b>01</b><h3>先在本机采集</h3><p>解压完整包。用 Python 3.9+ 运行 <code>archive.py menu</code>，预览后选择要保存的对话。也可使用包内的 Run 启动文件。</p></section>
+      <section class="step"><b>02</b><h3>只打开想看的几篇</h3><p>在 <code>Chat-Archive / Codex-Work / Chats</code> 里选择一个或多个 Markdown 文件。用关键词搜索原话。</p></section>
+      <section class="step"><b>03</b><h3>给下一次对话留小结</h3><p>点「整理项目交接」，自己填写并检查。将下载的文件放进 <code>AI-Memory / Projects</code>，也能在配套工作台继续编辑。</p></section>
+    </div>
+    <p class="muted">页面只读取你选择的文件，不上传、不联网、不自动保存。归档是私人明文，分享之前请先检查。无需 Obsidian。</p>
+  </section>
+  <section id="workspace" hidden>
+    <section class="panel" id="sidebar">
+      <div class="panel-head"><div class="row"><h2>对话</h2><small id="total"></small></div>
+        <input type="search" id="search" placeholder="查找一句话或关键词" aria-label="搜索全部已选对话" autocomplete="off">
+      </div>
+      <div id="results"></div>
+      <div class="foot"><small id="scope">只搜索当前选中的文件</small></div>
+    </section>
+    <section class="panel" id="conversation">
+      <div class="panel-head">
+        <div class="row"><div><h2 id="title"></h2><small id="when"></small></div>
+          <div class="actions" id="matches" hidden><small id="position"></small><button id="prev" aria-label="上一个匹配">↑</button><button id="next" aria-label="下一个匹配">↓</button></div>
+        </div>
+        <p id="context" class="notice" hidden></p>
+      </div>
+      <div id="thread" tabindex="0"></div>
+      <div class="foot row"><small>历史消息仅供核对，不代表当前授权。</small><button class="primary" id="write">整理项目交接</button></div>
+    </section>
+  </section>
+</main>
+<dialog id="composer" aria-labelledby="formTitle">
+  <div class="panel-head row"><h2 id="formTitle">整理项目交接</h2><button id="close">返回对话</button></div>
+  <div class="sheet">
+    <p class="muted">只写你核对过的内容。原文不会自动填进来。关闭页面会丢失未下载的草稿。</p>
+    <p class="notice" id="demoWarning" hidden>当前在试读虚构示例。请将示例文件单独保存。</p>
+    <div id="editor">
+      <label class="field">标题<input id="name" maxlength="140" required placeholder="项目名称或阶段" autocomplete="off"></label>
+      <div class="split">
+        <label class="field">依据来源<input id="source" maxlength="140" required placeholder="例如，本人确认的定稿反馈" autocomplete="off"></label>
+        <label class="field">发生或确认日期（选填）<input type="date" id="date"></label>
+      </div>
+      <div id="fields"></div>
+    </div>
+    <p id="target"></p>
+    <details><summary>预览 Markdown 全文</summary><textarea id="preview" aria-label="预览" readonly></textarea></details>
+    <label id="check"><input type="checkbox" id="review">我已检查内容和来源，排除了敏感信息、整段聊天和未经确认的推断。</label>
+    <div class="actions"><button class="ghost" id="discard">清空草稿</button><button class="primary" id="download" disabled>下载项目交接</button></div>
+    <p id="formHint" role="status"></p>
+  </div>
+</dialog>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const on = (id, fn) => el(id).addEventListener('click', fn);
+const put = (tag, text, parent) => {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  parent.append(node);
+  return node;
+};
+const MAX = 32 * 1024 * 1024;
+const sample = [
+  {id:'sample-1',messages:[
+    ['用户','2026-05-04 09:10:00.000Z','给社区图书角写一张周六换书会的海报。想让第一次来的读者也愿意参加。'],
+    ['助手','2026-05-04 09:10:12.000Z','第一稿用“把读完的故事，换成没读过的世界”做标题。下面列时间、地点和参加方式。'],
+    ['用户','2026-05-04 09:14:00.000Z','标题留着。参加方式挪到第一行，写清楚带一本旧书就可以来。上次有人以为得先报名。'],
+    ['助手','2026-05-04 09:14:16.000Z','把读完的故事，换成没读过的世界\n\n带一本旧书就可以来，无需报名。\n本周六下午两点，社区图书角见。'],
+    ['用户','2026-05-04 09:15:00.000Z','这版定了。下次如果有名额限制，再把报名办法写上。']
+  ]},
+  {id:'sample-2',messages:[
+    ['用户','2026-05-01 08:00:00.000Z','一起列个图书角的布置清单，预算还没确定。'],
+    ['助手','2026-05-01 08:00:09.000Z','先清点桌椅、书架和标签。需要添置的东西单独列出来，等预算确认再决定。']
+  ]}
+];
+let pages = [], chosen = null, example = false, currentHit = 0, hits = [];
+let reading = false;
+function notify(text) {
+  el('status').textContent=text; el('status').hidden=!text;
+}
+function need(test) {if(!test) throw new Error('format')}
+async function parseNote(file) {
+  need(/^[0-9a-f]{16}\.md$/.test(file.name) && file.size <= MAX);
+  const id = file.name.slice(0,-3);
+  const raw = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+  const footer = raw.match(/\n<!-- sha256 ([a-f0-9]{64}) -->\n$/);
+  need(footer && footer.index + footer[0].length === raw.length);
+  const body = raw.slice(0,footer.index);
+  const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body));
+  need(Array.from(new Uint8Array(digest), b=>b.toString(16).padStart(2,'0')).join('')===footer[1]);
+  const [head,...sections] = body.slice(0,-1).split('\n\n## ');
+  need(head.startsWith('# Codex / Work · '+id+'\n\n<!-- codex-work-archive v1 -->\n') && sections.length);
+  const link = head.match(/^- 续接　\[([a-f0-9]{16})\]\(\1\.md\) 前 ([0-9]+) 条$/m);
+  const messages=sections.map((section,i)=>{
+    const lines=section.split('\n');
+    const match=lines.shift().match(/^(\d+) · (用户|助手) · (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}Z)$/);
+    need(match && Number(match[1])===i+1 && lines.shift()==='' && lines.length);
+    need(lines.every(line=>line==='' || line.startsWith('    ')));
+    return [match[2],match[3],lines.map(s=>s.slice(4)).join('\n')];
+  });
+  return {id,messages,parent:link?.[1],keep:Number(link?.[2]||0)};
+}
+function loaded(items, demo=false){
+  pages=items;
+  example=demo;
+  for(const p of pages) {
+    p.title=(p.messages.find(m=>m[0]==='用户')?.[2]||'本地对话').split('\n')[0].slice(0,60);
+    p.time=p.messages.at(-1)[1];
+  }
+  pages.sort((a,b)=>b.time.localeCompare(a.time));
+  chosen=null;
+  el('landing').hidden=pages.length>0;
+  el('workspace').hidden=el('open').hidden=el('reset').hidden=!pages.length;
+  el('search').value='';
+  el('scope').textContent=example?'虚构示例 · 未读取本机记录':'只搜索当前选中的文件';
+  el('demoWarning').hidden=!example;
+  notify('');
+  filter();
+}
+function query(){return el('search').value.trim()}
+function filter(){
+  const q=query().toLowerCase();
+  const results=el('results');
+  results.replaceChildren();
+  const list=pages.filter(p=>!q || p.messages.some(m=>m[2].toLowerCase().includes(q)));
+  el('total').textContent=list.length+' / '+pages.length+' 篇';
+  if(!list.length)put('p','没有匹配的消息',results);
+  for(const p of list){
+    const item=put('button','',results);
+    put('strong',p.title,item);
+    put('small',p.time.slice(0,10)+' · '+p.messages.length+' 条'+(p.parent?' · 续聊':''),item);
+    item.addEventListener('click',()=>show(p,list));
+  }
+  show(list.includes(chosen)?chosen:list[0],list);
+}
+function show(p,list){
+  chosen=p;hits=[];currentHit=0;
+  Array.from(el('results').querySelectorAll('button')).forEach((b,i)=>b.setAttribute('aria-pressed',String(list[i]===p)));
+  const thread=el('thread');thread.replaceChildren();
+  el('context').hidden=true;
+  el('matches').hidden=true;
+  el('title').textContent=p?.title||'无匹配结果';
+  el('when').textContent=p?(example?'虚构示例':'本地记录')+' · '+p.messages.length+' 条 · UTC':'试试更短的关键词';
+  if(!p)return;
+  const parent=pages.find(page=>page.id===p.parent);
+  const later=pages.find(page=>page.parent===p.id);
+  if(p.parent || later){
+    el('context').hidden=false;
+    el('context').textContent=later?'这篇有续聊。后续以原文前 '+later.keep+' 条加续聊段为准。':
+      '本段接原对话 '+p.parent+' 的前 '+p.keep+' 条。'+(parent?'原文已在列表中。':'需要核对时请同时选择原文件。');
+  }
+  const q=query();
+  const match=q?new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'giu'):null;
+  for(const [who,time,text] of p.messages){
+    const a=put('article','',thread);
+    if(who==='用户')a.className='user';
+    const meta=put('div','',a);meta.className='who';
+    put('b',who,meta); put('span',time.slice(0,16),meta);
+    const message=put('p','',a);
+    let offset=0;
+    if(match && hits.length < 500){
+      for(const hit of text.matchAll(match)){
+        message.append(text.slice(offset,hit.index));
+        hits.push(put('mark',hit[0],message));
+        offset=hit.index+hit[0].length;
+        if(hits.length===500)break;
+      }
+    }
+    message.append(text.slice(offset));
+  }
+  thread.scrollTop=0;
+  if(hits.length)jump(0);
+}
+function jump(delta){
+  if(!hits.length)return;
+  currentHit=(currentHit+delta+hits.length)%hits.length;
+  el('position').textContent=(currentHit+1)+' / '+hits.length+(hits.length===500?'+':'');
+  el('matches').hidden=false;
+  const node=hits[currentHit], box=el('thread');
+  requestAnimationFrame(()=>{if(node.isConnected)box.scrollTop+=node.getBoundingClientRect().top-box.getBoundingClientRect().top-box.clientHeight/3});
+}
+on('prev',()=>jump(-1));on('next',()=>jump(1));
+el('search').addEventListener('input',filter);
+el('search').addEventListener('keydown',e=>{if(e.key==='Enter')jump(e.shiftKey?-1:1)});
+on('demo',()=>{if(!reading && replaceDraft())loaded(sample,true)});
+on('choose',()=>el('picker').click());on('open',()=>el('picker').click());
+on('reset',()=>{if(!reading && replaceDraft())loaded([])});
+el('picker').addEventListener('change',async ev=>{
+  const files=Array.from(ev.target.files);ev.target.value='';
+  if(!files.length || reading)return;
+  if(!crypto.subtle){notify('当前浏览器无法校验本地文件。请在较新版本的 Chrome、Edge 或 Safari 中打开。');return}
+  if(files.length>250 || files.reduce((a,f)=>a+f.size,0)>MAX*2){notify('请分批选择，每次最多 250 篇、合计 64 MiB。');return}
+  reading=true;
+  try{
+    const next=[];
+    for(const f of files){
+      const item=await parseNote(f);
+      need(!next.some(p=>p.id===item.id));
+      next.push(item);
+    }
+    if(replaceDraft())loaded(next);
+  }catch{notify('未更换当前内容。请只选 Chats 中未经修改的 .md 文件，避免重复选择。可用 verify 核验完整性。')}
+  finally{reading=false}
+});
+const fields=[
+  ['目标与对象','这次是给谁做，想解决什么问题？'],
+  ['已选版本与保留项','哪一稿定下来了？下次要保留什么？'],
+  ['决定与原因','哪条反馈改变了选择？'],
+  ['验证与缺口','谁实际验证过什么？还有哪些事没有证据？'],
+  ['下一步与例外','下一步怎么做？什么情况下要改变？']
+];
+const inputs=fields.map(([label,tip],i)=>{
+  const wrap=put('label',label+(i?'（选填）':''),el('fields'));
+  wrap.className='field';
+  const area=put('textarea','',wrap);
+  area.autocomplete="off";area.id='field'+i; area.placeholder=tip; area.rows=3;area.required=!i;
+  return area;
+});
+const entry=[el('name'),el('source'),el('date'),...inputs];
+function replaceDraft(){
+  if(entry.some(node=>node.value) && !confirm('这会清空本页的交接草稿。确认继续吗？'))return false;
+  entry.forEach(node=>node.value='');el('review').checked=false;
+  compose();return true;
+}
+on('discard',replaceDraft);
+function sheet(){
+  compose();
+  el('composer').showModal();
+}
+on('write',sheet);on('newNote',sheet);
+on('close',()=>el('composer').close());
+function localDay(){
+  const now=new Date();
+  return new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+}
+function safeName(title){
+  const cleaned=Array.from(title.normalize('NFC').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\\/:*?"<>|]/gu,'-')).slice(0,50).join('').replace(/^[. ]+|[. ]+$/g,'');
+  const reserved=/^(?:con|prn|aux|nul|(?:com|lpt)[0-9¹²³]|_template|start) *(?:\.|$)/iu;
+  return (reserved.test(cleaned)?'记录-':'')+cleaned+'.md';
+}
+function compose(){
+  const [title,source,date,...answers]=entry.map(node=>node.value.trim());
+  const today=localDay();
+  const lines=['# '+title,'','- 类别　项目交接','- 记录日期　'+today,'- 最近修订　'+today,
+    '- 发生或确认日期　'+(date||'未注明'),'- 来源　'+source,'- 状态　项目记录',
+    '- 字段行数　'+answers.map(s=>s?s.split('\n').length:0).join(',')];
+  fields.forEach(([label],i)=>lines.push('','## '+label,'',answers[i]||'未记录'));
+  const body=lines.join('\n')+'\n';
+  const name=safeName(title);
+  el('preview').value=body;
+  el('target').textContent='AI-Memory / Projects / '+(title?name:'项目名.md');
+  let issue='';
+  if(!title || name==='.md' || !source || !answers[0])issue='请填写标题、依据来源和目标与对象。';
+  else if(!el('date').validity.valid || date && !/^\d{4}-\d\d-\d\d$/.test(date))issue='请核对日期。';
+  else if(new TextEncoder().encode(body).length>256*1024)issue='已超过 256 KiB，请缩短小结。';
+  else if(/\0|<!-- codex-work-archive|!\[|<\s*(?:script|img|iframe|object|video|audio|embed|link|svg)\b|(?:https?|file|smb|ssh|ftp):\/\/|\bBearer\s+\S+|\b(?:api[_-]?key|password|secret|token)\s*[:=]|-----BEGIN [A-Z ]*PRIVATE KEY-----/i.test(body))issue='发现链接、嵌入内容或疑似私密字段，请先移除。';
+  else if(/(?:[a-z]:[\\\/]|\/(?:Users|home|Volumes|mnt|media|vol\d+|root)\/)|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|(?:\d{1,3}\.){3}\d{1,3}|(?:sk-|gh[pousr]_|github_pat_)[\w-]{15,}|(?:密码|密钥|授权码|令牌|验证码|cookie|authorization)\s*[:：=]|\b1[3-9]\d{9}\b/i.test(body))issue='发现疑似路径、账号或凭据，请先移除。';
+  else if(!el('review').checked)issue='请先核对交接内容，再勾选确认。';
+  el('formHint').textContent=issue;
+  el('download').disabled=!!issue;
+  return {name,body,issue};
+}
+entry.forEach(node=>node.addEventListener('input',()=>{el('review').checked=false;compose()}));
+el('review').addEventListener('change',compose);
+on('download',()=>{
+  const {name,body,issue}=compose();
+  if(issue)return;
+  const url=URL.createObjectURL(new Blob([body],{type:'text/markdown;charset=utf-8'}));
+  const link=document.createElement('a');
+  link.href=url;link.download=name;link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
+  el('formHint').textContent='请在下载目录核对文件，再移到私人 AI-Memory / Projects。同名旧稿请手动合并。';
+});
+</script>
+</body>
+</html>
