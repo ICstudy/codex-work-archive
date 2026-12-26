@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 import sqlite3
@@ -10,11 +11,23 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .events import FILE_ID, UUID, Message, alias, from_file, header, is_internal
+from .events import (
+    FILE_ID,
+    UUID,
+    Message,
+    alias,
+    from_file,
+    header,
+    is_internal,
+    physical_digest,
+)
 from .history import History, catalog, connection, latest
 from .privacy import Excluded
 from .safeio import Problem, folder, guarded, present, stamp
 
+# On Windows ctime may represent creation, so a same-size rewrite can restore
+# the original mtime without changing any field in the ordinary stat key.
+VERIFY_CONTENT = os.name == "nt"
 SPLIT = re.compile(
     "(" + UUID.pattern + ")_(" + UUID.pattern + r")\.jsonl(?:\.(?:gz|zst|zstd))?$", re.I
 )
@@ -43,6 +56,9 @@ class Log:
     archived: bool
     info: dict
     initial: tuple
+    decoded: tuple | None = None
+    verify_content: bool = False
+    digest: bytes = b""
 
     def stable(self):
         if stamp(self.path) != self.initial:
@@ -142,19 +158,7 @@ def locate(home, rows, only, excluded, result):
             if match and (match[1].lower() != owner or key == owner or key in rows):
                 raise Problem("ambiguous_owner")
             initial = stamp(path)
-            try:
-                claimed, info = header(path)
-            except Problem as exc:
-                # Older Pythons can still read a registered, fully projected
-                # compressed main thread. Never infer a split from its file size.
-                if (
-                    str(exc) != "zstd_unavailable"
-                    or key != owner
-                    or row.get("thread_source") != "user"
-                    or row.get("history_mode") != "paginated"
-                ):
-                    raise
-                claimed, info = owner, {"projection_only": True}
+            claimed, info = header(path)
             if claimed != owner:
                 blocked.add(claimed)
                 raise Problem("identity")
@@ -188,31 +192,64 @@ def locate(home, rows, only, excluded, result):
     return {owner: logs for owner, logs in groups.items() if owner not in blocked}
 
 
-def read_piece(log, db, stats):
-    size = log.initial[2]
-    compressed = log.path.suffix.lower() != ".jsonl"
-    # A compressed file's physical size cannot attest to the uncompressed
-    # projection boundary. Prefer the actual stream if a decoder is available.
-    projection_only = log.info.get("projection_only")
-    if db and (
-        projection_only
-        or (not compressed and log.info.get("history_mode") == "paginated")
-    ):
-        progress = db.progress(log.key)
-        if progress and (projection_only or progress[0] == size):
-            lines = db.messages(log.key)
-            if lines:
-                log.stable()
-                stats["sqlite"] += 1
-                if projection_only:
-                    stats["compressed_database_only"] += 1
-                return lines
-    if projection_only:
-        raise Problem("zstd_unavailable")
-    lines, _ = from_file(log.path, log.info)
+def read_piece(log, stats):
+    """Cache only the decoded immutable message sequence and logical length."""
+    if log.decoded is None:
+        digest = hashlib.sha256() if log.verify_content else None
+        lines, _, size, _ = from_file(log.path, log.info, digest=digest)
+        if digest is not None:
+            log.digest = digest.digest()
+        log.decoded = tuple(lines), size
+    else:
+        messages, size = log.decoded
+        lines = list(messages)
+        stats["cache_hits"] += 1
     log.stable()
-    stats["log"] += 1
-    return lines
+    return lines, size
+
+
+def verified_copy(logs, db, stats):
+    """Match one projection against the most complete compatible mirror."""
+    copies = [read_piece(log, stats) for log in logs]
+    best, _ = max(copies, key=lambda pair: len(pair[0]))
+    if any(lines != best[: len(lines)] for lines, _ in copies):
+        raise Problem("conflicting_copies")
+    matched = 0
+    if db:
+        # A stale projection can also contain an opt-out. Never cache a DB verdict.
+        key = logs[0].key
+        progress = db.progress(key)
+        projected = db.messages(key)
+        if projected == best:
+            if progress:
+                matched = sum(
+                    size == progress[0] and lines == best for lines, size in copies
+                )
+        else:
+            # Missing rows are recoverable even at equal offsets. Reordered or
+            # conflicting rows, including a DB ahead of a truncated log, are not.
+            remaining = iter(best)
+            if not all(item in remaining for item in projected):
+                raise Problem("projection_mismatch")
+            if progress or projected:
+                stats["projection_recovered"] += 1
+    if matched:
+        stats["sqlite"] += matched
+    if matched < len(copies):
+        stats["log"] += len(copies) - matched
+    return best
+
+
+def registered(log, location):
+    expected = Path(location or "")
+    if expected == log.path:
+        return True
+    # A catalog can retain the exact original filename after compression.
+    return (
+        log.path.suffix.lower() in (".gz", ".zst", ".zstd")
+        and log.path.with_suffix("") == expected
+        and not present(expected)
+    )
 
 
 def continuation(owner, logs, row, db):
@@ -220,18 +257,22 @@ def continuation(owner, logs, row, db):
     if len(logs) != 2 or not db or row.get("thread_source") != "user":
         raise Problem("unverified_split")
     orig, extra = sorted(logs, key=lambda log: log.key != owner)
-    base = extra.info.get("history_base") or {}
+    base = extra.info.get("history_base")
+    if not isinstance(base, dict):
+        raise Problem("unverified_split")
     stop, offset = base.get("end_ordinal_exclusive"), base.get("end_byte_offset")
     if not (
         orig.key == owner
         and extra.key != owner
-        and not orig.info.get("history_base")
+        and orig.info.get("history_base") is None
+        and row.get("history_mode") == "paginated"
+        and row.get("source") == orig.info.get("source")
         and base.get("thread_id") == owner
         and type(stop) is int
         and stop > 0
         and type(offset) is int
-        and 0 < offset <= orig.initial[2]
-        and Path(row.get("rollout_path") or "") == extra.path
+        and offset > 0
+        and registered(extra, row.get("rollout_path"))
     ):
         raise Problem("unverified_split")
     for attr in ("source", "creator_user_id", "creator_account_id", "account_scoped"):
@@ -240,8 +281,7 @@ def continuation(owner, logs, row, db):
     for log, start, cut in ((orig, 0, (stop, offset)), (extra, stop, None)):
         meta = log.info
         if not (
-            log.path.suffix.lower() == ".jsonl"
-            and meta.get("id") == meta.get("session_id") == owner
+            meta.get("id") == meta.get("session_id") == owner
             and meta.get("thread_source") == "user"
             and meta.get("history_mode") == "paginated"
             and not any(
@@ -251,21 +291,22 @@ def continuation(owner, logs, row, db):
             )
         ):
             raise Problem("unverified_split")
-        lines, end = from_file(log.path, meta, first=start, cut=cut)
+        lines, end, size, count = from_file(log.path, meta, first=start, cut=cut)
         if (
             not lines
-            or db.progress(log.key) != (log.initial[2], end)
+            or not db.segment_matches(log.key, start, end, size)
             or db.messages(log.key) != lines
         ):
             raise Problem("split_mismatch")
         if log is orig:
-            before = lines
+            before, keep = lines, count
         else:
             after = lines
     prefix = db.messages(owner, stop=stop)
+    if prefix != before[:keep]:
+        raise Problem("split_mismatch")
     if (
         not prefix
-        or prefix != before[: len(prefix)]
         or prefix[-1].ts > after[0].ts
         or not any(m.role == "user" for m in after)
         or set(before).intersection(after)
@@ -273,6 +314,8 @@ def continuation(owner, logs, row, db):
         raise Problem("ambiguous_split")
     orig.stable()
     extra.stable()
+    if not registered(extra, row.get("rollout_path")):
+        raise Problem("changed")
     archived = bool(row.get("archived"))
     return [
         Chat(alias(owner), before, archived or orig.archived),
@@ -293,7 +336,10 @@ def conversation(owner, logs, row, db, stats):
         lines = db.messages(owner)
         stats["database_only"] += 1
         return [Chat(alias(owner), lines, bool(row.get("archived")))]
-    if any(piece.key != owner and piece.info.get("history_base") for piece in logs):
+    if any(
+        piece.key != owner and piece.info.get("history_base") is not None
+        for piece in logs
+    ):
         return continuation(owner, logs, row, db)
     by_key = defaultdict(list)
     for log in logs:
@@ -307,10 +353,7 @@ def conversation(owner, logs, row, db, stats):
     )
     merged, seen = [], set()
     for key in order:
-        copies = [read_piece(log, db, stats) for log in by_key[key]]
-        best = max(copies, key=len)
-        if any(lines != best[: len(lines)] for lines in copies):
-            raise Problem("conflicting_copies")
+        best = verified_copy(by_key[key], db, stats)
         # Deduplicate mirrors across files, not repeated human messages.
         new = [m for m in best if m not in seen]
         if merged and new and new[0].ts < merged[-1].ts:
@@ -348,7 +391,12 @@ def reason(exc):
     return "unexpected_error"
 
 
-def scan(home, only=(), exclude=()):
+def scan(home, only=(), exclude=(), cache=None):
+    """A watch process may reuse sanitized messages, never a previous scan verdict."""
+    prior = cache.copy() if cache is not None else {}
+    if cache is not None:
+        cache.clear()
+    budget = 16 * 1024 * 1024  # count characters plus a per-message allowance
     only = {code_for(c) for c in only}
     excluded = {code_for(c) for c in exclude}
     result = Scan()
@@ -370,11 +418,26 @@ def scan(home, only=(), exclude=()):
         for owner, logs in sorted(groups.items()):
             code = alias(owner)
             try:
+                for log in logs:
+                    log.verify_content = VERIFY_CONTENT and cache is not None
+                    saved = prior.pop(log.path, None)
+                    if saved and saved[0] == log.initial:
+                        if log.verify_content and physical_digest(log.path) != saved[1]:
+                            continue
+                        log.digest, log.decoded = saved[1:]
                 pages = conversation(owner, logs, rows.get(owner, {}), db, result.stats)
                 if not any(m.role == "user" for page in pages for m in page.messages):
                     result.stats["empty"] += 1
                     continue
                 result.chats.extend(pages)
+                if cache is not None and "history" not in result.issues:
+                    for log in logs:
+                        if log.decoded is None:
+                            continue  # Direct continuations are always revalidated.
+                        cost = 256 + sum(64 + len(m.text) for m in log.decoded[0])
+                        if cost <= budget and len(cache) < 4096:
+                            cache[log.path] = log.initial, log.digest, log.decoded
+                            budget -= cost
             except Excluded:
                 result.stats["excluded"] += 1
             except Exception as exc:

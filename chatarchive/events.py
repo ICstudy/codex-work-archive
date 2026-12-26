@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import gzip
+import hashlib
 import io
 import json
+import os
 import re
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -136,21 +140,114 @@ def message(pair, timestamp):
     return m
 
 
-def stream(path: Path):
-    ext = path.suffix.lower()
-    if ext == ".gz":
-        return gzip.open(path, "rb")
-    if ext in (".zst", ".zstd"):
+def _zstd_blocks(raw):
+    """Require every frame trailer, including those with no JSON after them."""
+    try:
+        from compression import zstd
+    except ImportError:
         try:
-            from compression import zstd
-        except ImportError:
-            try:
-                import zstandard as zstd
-            except ImportError as exc:
-                raise Problem("zstd_unavailable") from exc
-        # Some zstandard streams only implement readinto(), not readline().
-        return io.BufferedReader(zstd.open(path, "rb"))
-    return path.open("rb")
+            import zstandard as zstd
+        except ImportError as exc:
+            raise Problem("zstd_unavailable") from exc
+
+        def new_frame():
+            return zstd.ZstdDecompressor().decompressobj()
+    else:
+        new_frame = zstd.ZstdDecompressor
+
+    frame = None
+    try:
+        # Bound the input supplied to a single call even for highly repetitive logs.
+        while block := raw.read(1024):
+            while block:
+                if frame is None:
+                    frame = new_frame()
+                yield frame.decompress(block)
+                if not frame.eof:
+                    break
+                block = frame.unused_data
+                frame = None
+    except zstd.ZstdError as exc:
+        raise Problem("invalid_compression") from exc
+    if frame is not None:
+        raise Problem("invalid_compression")
+
+
+class _BlockReader(io.RawIOBase):
+    """Expose a chunk iterator through bounded BufferedReader.readline()."""
+
+    def __init__(self, blocks):
+        self.blocks = blocks
+        self.pending = memoryview(b"")
+
+    def readable(self):
+        return True
+
+    def readinto(self, target):
+        while not self.pending:
+            chunk = next(self.blocks, None)
+            if chunk is None:
+                return 0
+            self.pending = memoryview(chunk)
+        count = min(len(target), len(self.pending))
+        target[:count] = self.pending[:count]
+        self.pending = self.pending[count:]
+        return count
+
+
+@contextlib.contextmanager
+def _physical_file(path):
+    """Observe the open file and its path separately from any decoded offsets."""
+    initial = stamp(path)
+    with path.open("rb") as raw:
+
+        def check():
+            s = os.fstat(raw.fileno())
+            if (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) != initial:
+                raise Problem("changed")
+
+        check()
+        yield raw
+        check()
+        if stamp(path) != initial:
+            raise Problem("changed")
+
+
+def _hashed_blocks(raw, digest):
+    while chunk := raw.read(256 * 1024):
+        digest.update(chunk)
+        yield chunk
+
+
+def physical_digest(path):
+    digest = hashlib.sha256()
+    with _physical_file(path) as raw:
+        for _ in _hashed_blocks(raw, digest):
+            pass
+    return digest.digest()
+
+
+@contextlib.contextmanager
+def stream(path: Path, digest=None):
+    ext = path.suffix.lower()
+    with _physical_file(path) as raw, contextlib.ExitStack() as stack:
+        if digest is not None:
+            # Bind the cache digest to exactly the bytes supplied to the decoder.
+            raw = stack.enter_context(
+                io.BufferedReader(_BlockReader(_hashed_blocks(raw, digest)))
+            )
+        if ext in (".zst", ".zstd"):
+            reader = stack.enter_context(
+                io.BufferedReader(_BlockReader(_zstd_blocks(raw)))
+            )
+        elif ext == ".gz":
+            reader = stack.enter_context(gzip.GzipFile(fileobj=raw, mode="rb"))
+        else:
+            reader = raw
+        try:
+            yield reader
+        except (gzip.BadGzipFile, zlib.error, EOFError) as exc:
+            raise Problem("invalid_compression") from exc
 
 
 def header(path):
@@ -168,19 +265,20 @@ def header(path):
     return ids.pop(), info
 
 
-def from_file(path, expected, *, first=None, cut=None):
+def from_file(path, expected, *, first=None, cut=None, digest=None):
     """Prefer completed items over their two log mirrors, separately per turn.
 
     When first is set, verify every ordinal, a possible continuation byte boundary
-    and the metadata. Callers also compare against the history database.
+    and the metadata. Return the decoded byte count and visible prefix length
+    alongside the messages and next ordinal.
     """
     initial = stamp(path)
-    groups, current, seen = [], [], set()
+    groups, current, seen = [], [], {}
     total = offset = 0
     turn = None
     boundary = False
     end = first
-    with stream(path) as src:
+    with stream(path, digest) as src:
         while True:
             raw = src.readline(MAX_ROW + 1)
             if not raw:
@@ -190,6 +288,7 @@ def from_file(path, expected, *, first=None, cut=None):
             if not raw.endswith(b"\n"):
                 raise Problem("partial")
             if not raw.strip() and first is None:
+                offset += len(raw)
                 continue
             row = json.loads(raw)
             kind = row["type"]
@@ -224,6 +323,7 @@ def from_file(path, expected, *, first=None, cut=None):
                     raise Problem("rollback")
                 del groups[-n:]
                 continue
+            key = None
             if kind == "event_msg" and t == "item_completed":
                 item = p.get("item", {})
                 pair = visible(item)
@@ -231,9 +331,6 @@ def from_file(path, expected, *, first=None, cut=None):
                     continue
                 if item.get("id"):
                     key = (p.get("turn_id", turn), item["id"])
-                    if key in seen:
-                        continue
-                    seen.add(key)
                 ts = p.get("started_at_ms") or p.get("completed_at_ms") or ts
                 priority = 3
             elif kind == "event_msg" and t in ("user_message", "agent_message"):
@@ -273,19 +370,32 @@ def from_file(path, expected, *, first=None, cut=None):
                 continue
             msg = message(pair, ts)
             if msg:
+                # Normalize (including opt-outs) before skipping duplicate items.
+                if key is not None:
+                    value = (msg.role, msg.text)
+                    if key in seen:
+                        if seen[key] != value:
+                            raise Problem("item_conflict")
+                        continue
+                    seen[key] = value
                 total += len(msg.text)
                 if total > 3 * MAX_CHAT:
                     raise Problem("too_large")
-                current.append((priority, msg))
+                current.append((priority, msg, cut is not None and end <= cut[0]))
     if cut is not None and not boundary:
         raise Problem("boundary")
     if initial != stamp(path):
         raise Problem("changed")
     groups.append(current)
     output = []
+    keep = 0
     for group in groups:
         best = {}
-        for level, msg in group:
+        for level, msg, _ in group:
             best[msg.role] = max(level, best.get(msg.role, 0))
-        output.extend(m for level, m in group if level == best[m.role])
-    return output, end
+        for level, msg, in_prefix in group:
+            if level == best[msg.role]:
+                output.append(msg)
+                if in_prefix:
+                    keep += 1
+    return output, end, offset, keep

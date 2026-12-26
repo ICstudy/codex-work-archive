@@ -61,6 +61,30 @@ class Inputs(Case):
         self.assertNotIn("ignored", msgs[0].text)
         self.assertEqual(msgs[-1].text, "新回答")
 
+    def test_repeated_completion_id_cannot_hide_an_optout(self):
+        initial = dict(item("user", "报名"), id="u")
+        revision = dict(item("user", "本次不归档"), id="u")
+        self.path.write_bytes(
+            meta()
+            + event("item_completed", turn_id="t", item=initial)
+            + event("item_completed", turn_id="t", item=revision)
+        )
+        result = self.read()
+        self.assertFalse(result.chats)
+        self.assertEqual(result.stats["excluded"], 1)
+
+    def test_repeated_completion_id_with_conflicting_text(self):
+        initial = dict(item("user", "报名"), id="u")
+        revision = dict(item("user", "取消报名"), id="u")
+        self.path.write_bytes(
+            meta()
+            + event("item_completed", turn_id="t", item=initial)
+            + event("item_completed", turn_id="t", item=revision)
+        )
+        result = self.read()
+        self.assertFalse(result.chats)
+        self.assertTrue(result.issues)
+
     def test_only_response_items(self):
         self.path.write_bytes(
             meta()

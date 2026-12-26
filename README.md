@@ -4,7 +4,7 @@
 
 将这台电脑上的用户会话整理成可搜索的 Markdown。旧对话接着聊，再采集时只更新有变化的文件。普通文件夹就能用，无需 Obsidian、API 密钥、云端账号授权或额外的 AI 模型。
 
-**[下载 v0.1.0 完整包](https://github.com/ICstudy/codex-work-archive/releases/download/v0.1.0/Codex-Work-Archive-v0.1.0.zip)** · [使用说明与 AI 代装](INSTALL.md) · [校验文件](https://github.com/ICstudy/codex-work-archive/releases/download/v0.1.0/SHA256SUMS.txt) · [English](README.en.md)
+**[下载 v0.1.1 完整包](https://github.com/ICstudy/codex-work-archive/releases/download/v0.1.1/Codex-Work-Archive-v0.1.1.zip)** · [使用说明与 AI 代装](INSTALL.md) · [校验文件](https://github.com/ICstudy/codex-work-archive/releases/download/v0.1.1/SHA256SUMS.txt) · [English](README.en.md)
 
 ## 先用虚构对话试一分钟
 
@@ -29,6 +29,16 @@
 打开 `Chat-Archive/Codex-Work/Index.md`，可从索引点进每篇对话。想搜索时，打开程序包里的 `Start.html`，在 `Chats` 中多选要看的文件。普通文本编辑器也能读。
 
 > **归档是私人明文。** 遮蔽规则可能漏掉人名、地址、凭据和其他敏感内容。请选自己控制、不会公开同步的目录。不要把聊天、数据库、索引或截图上传到 GitHub。仅处理你有权保存的记录。[隐私与安全](SECURITY.md)
+
+## 已用过 v0.1.0？
+
+旧版可能在数据库进度完整时漏掉中间的消息，也可能拒绝压缩后的续聊。新版保留原 Markdown 格式。请停止旧版前台采集，在新程序目录用原来的来源、私人目录和排除范围核对。先试一个短编号。
+
+```sh
+python3 -B archive.py audit --only 0123456789abcdef
+```
+
+`audit` 只读。确认范围后，`repair` 可备份旧稿并补入缺失的消息。含禁存要求的会话会被跳过，已有副本不会自动删除。详见[升级步骤](INSTALL.md#升级和停用)和[核对结果说明](docs/Guide.md#核对历史和补漏)。
 
 ## 与 Maintain AI Preferences 配合
 

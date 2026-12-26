@@ -17,7 +17,7 @@ from chatarchive import __version__  # noqa: E402
 from chatarchive.collect import code_for, profile, reason, scan  # noqa: E402
 from chatarchive.projects import import_project, initialize  # noqa: E402
 from chatarchive.safeio import Problem, read, validate_root  # noqa: E402
-from chatarchive.storage import save, summary, verify  # noqa: E402
+from chatarchive.storage import audit, repair, save, summary, verify  # noqa: E402
 
 DEFAULT_ROOT = Path.home() / "AI-Local"
 HELP = {
@@ -47,6 +47,14 @@ HELP = {
     "edited": "已有文件的校验不符。请备份后检查，勿直接覆盖。",
     "index_changed": "索引与正文不符。请备份后对照检查。",
     "zstd_unavailable": "压缩记录需要带 zstd 的 Python 3.14+ 或 zstandard 包。",
+    "incomplete_source": "来源有异常或只有数据库记录。请用 audit 核对范围，未执行补漏。",
+    "invalid_compression": "压缩记录损坏或不完整。请保留原件，核实来源后再试。",
+    "projection_mismatch": "日志与数据库的消息有冲突，请核对来源。",
+    "item_conflict": "同一消息编号对应不同内容，请核对原始日志。",
+    "unverified_split": "续聊归属、登记路径或分段结构无法核实。",
+    "split_mismatch": "续聊日志与数据库的进度或消息不一致。",
+    "boundary": "续聊位置与解压后的记录边界不一致。",
+    "ordinal": "记录序号不连续，无法确认续聊位置。",
     "invalid_selection": "请用 scan 列出的完整短编号，或原会话 UUID。",
     "project_format": "仅接受格式完整的 v0.2.0 项目交接。请用工作台重新导出。",
     "review_private": "检测到疑似私密字段、链接或嵌入内容，请核对后再导出。",
@@ -97,6 +105,12 @@ def options():
     sub.add_parser(
         "save", parents=[common, source, root], help="保存所选对话，更新旧对话"
     )
+    sub.add_parser(
+        "audit", parents=[common, source, root], help="只读对照来源与归档，统计缺口"
+    )
+    sub.add_parser(
+        "repair", parents=[common, source, root], help="备份后补齐所选来源的缺页和缺失消息"
+    )
     watch = sub.add_parser(
         "watch", parents=[common, source, root], help="前台定期增量更新，Ctrl+C 结束"
     )
@@ -144,16 +158,33 @@ def tell(data, json_mode=False):
         print(f"核验通过　{data['verified']} 篇，共 {data['messages']} 条。")
     else:
         print(
-            "只读预览" if data["mode"] == "scan" else "采集结果",
+            {"scan": "只读预览", "audit": "只读核对", "repair": "补漏结果"}.get(
+                data["mode"], "采集结果"
+            ),
             f"　{data['pages']} 篇　{data['messages']} 条　异常 {len(data['issues'])} 项",
         )
-        if "created" in data:
+        if "matched" in data:
             print(
-                f"新增 {data['created']}　更新 {data['updated']}　未改写 {data['unchanged']}"
+                f"核对时一致 {data['matched']} 篇　缺页 {data['new']} 篇　"
+                f"可更新 {data['repairable']} 篇　冲突 {data['conflicts']} 篇"
+            )
+            print(
+                f"可补消息 {data['missing_messages']} 条（含缺页）　"
+                f"未纳入核对的旧页 {data['retained']} 篇"
+            )
+            if data["backups"]:
+                print(
+                    f"已备份 {data['backups']} 个明文文件，"
+                    "位于 Chat-Archive/Codex-Work/Backups/。"
+                )
+        if "created" in data and data["mode"] != "audit":
+            print(
+                f"新增 {data['created']}　更新 {data['updated']}　"
+                f"未改写 {data.get('unchanged', data.get('matched', 0))}"
             )
         stats = data["stats"]
-        if stats.get("compressed_database_only"):
-            print("有压缩记录仅从配套数据库读取，未独立核对压缩原文。")
+        if stats.get("projection_recovered"):
+            print("数据库漏记了部分消息，本轮已按原始日志核对。")
         if stats.get("database_only"):
             print("有会话只有数据库记录，未找到对应日志。")
         if stats.get("excluded"):
@@ -170,13 +201,15 @@ def tell(data, json_mode=False):
             )
         for key, issue in data["issues"].items():
             print(f"[{key}] {issue}　" + HELP.get(issue, "请检查来源，稍后重试。"))
-        if data["mode"] != "scan" and data["pages"]:
+        if data["mode"] == "audit" and data["conflicts"]:
+            print("旧页与来源冲突，未改写。请用 --only 缩小核对范围。")
+        if data["mode"] not in ("scan", "audit") and data["pages"]:
             print(
                 "打开私人目录下的 Chat-Archive/Codex-Work/Index.md 查看。", flush=True
             )
 
 
-def capture(args, preview=False):
+def capture(args, preview=False, cache=None):
     if not preview and not (args.only or args.all):
         raise Problem("no_selection")
     exclude = list(args.exclude)
@@ -191,7 +224,7 @@ def capture(args, preview=False):
     home = profile(args.source)
     if not preview:
         validate_root(args.root, home)
-    result = scan(home, args.only, exclude)
+    result = scan(home, args.only, exclude, cache=cache)
     data = dict(
         version=__version__,
         mode="scan" if preview else args.command,
@@ -214,6 +247,13 @@ def capture(args, preview=False):
                 item["title"] = summary(page)
             items.append(item)
         data["items"] = items
+    elif args.command in ("audit", "repair"):
+        check = audit if args.command == "audit" else repair
+        data.update(check(result, args.root, home))
+        tell(data, args.json)
+        incomplete = result.issues or result.stats["database_only"] or not result.chats
+        differences = data["new"] or data["repairable"] or data["conflicts"]
+        return int(bool(incomplete or (args.command == "audit" and differences)))
     else:
         data.update(save(result, args.root, home))
     tell(data, getattr(args, "json", False))
@@ -259,10 +299,19 @@ def run(args):
             raise Problem("invalid_interval")
         if not args.json:
             print("仅在此窗口运行。按 Ctrl+C 结束。")
+        # Keep decoded logs only in this foreground process. Refresh every
+        # 24 hours even when filesystem timestamps appear unchanged.
+        cache = {}
+        refresh = time.monotonic() + 86400
         while True:
+            if time.monotonic() >= refresh:
+                cache.clear()
+                refresh = time.monotonic() + 86400
             try:
-                capture(args)
+                if capture(args, cache=cache):
+                    cache.clear()
             except Problem as exc:
+                cache.clear()
                 if str(exc) not in ("changed", "busy", "database_busy"):
                     raise
                 tell(dict(error=reason(exc)), args.json)

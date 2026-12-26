@@ -32,6 +32,9 @@
 !/tests/test_inputs.py
 !/tests/test_projects.py
 !/tests/test_history.py
+!/tests/test_integrity.py
+!/tests/test_audit.py
+!/tests/test_upgrade.py
 !/tests/test_storage.py
 !/templates/
 !/templates/AI-Memory/

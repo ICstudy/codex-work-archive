@@ -183,10 +183,26 @@ class History:
         if (
             type(size) is not int
             or size <= 0
-            or (fields[1] in self.fields and revision != size)
+            or (fields[1] in self.fields and (type(revision) is not int or revision != size))
+            or (fields[2] in self.fields and (type(end) is not int or end <= 0))
         ):
             return None
         return size, end
+
+    def segment_matches(self, key, first, end, size):
+        """A continuation needs a complete database view of this physical piece."""
+        if (
+            "items_revision_byte_offset" not in self.fields
+            or self.progress(key) != (size, end)
+        ):
+            return False
+        invalid = self.con.execute(
+            "SELECT 1 FROM thread_items WHERE thread_id=? AND "
+            "(typeof(rollout_ordinal)!='integer' OR rollout_ordinal<? OR rollout_ordinal>=?) "
+            "LIMIT 1",
+            (key, first, end),
+        ).fetchone()
+        return invalid is None
 
     def messages(self, key, *, stop=None):
         output = []

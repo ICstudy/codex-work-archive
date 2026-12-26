@@ -8,11 +8,10 @@ from support import A, B, Case, T, item, pair, row, sql
 
 from chatarchive.events import alias
 from chatarchive.history import connection
-from chatarchive.safeio import Problem
 from chatarchive.storage import verify
 
 
-class HistoryTests(Case):
+class HistoryFixture(Case):
     def setUp(self):
         super().setUp()
         self.state = self.home / "state_1.sqlite"
@@ -92,6 +91,8 @@ class HistoryTests(Case):
         self.write(B, self.segment, first, info, after or self.after, T + 10)
         sql(self.state, "update threads set rollout_path=?", (str(self.segment),))
 
+
+class HistoryTests(HistoryFixture):
     def test_registered_and_complete(self):
         result = self.read()
         self.assertEqual(len(result.chats[0].messages), 3)
@@ -115,13 +116,13 @@ class HistoryTests(Case):
         )
         self.assertTrue(self.read().issues)
 
-    def test_no_zstd_without_history(self):
-        fake = self.logs / (A + ".jsonl.zst")
-        self.path.rename(fake)
-        with mock.patch(
-            "chatarchive.collect.header", side_effect=Problem("zstd_unavailable")
-        ):
-            self.assertEqual(len(self.read().chats), 1)
+    def test_missing_decoder_never_substitutes_a_projection(self):
+        self.path.rename(self.path.with_suffix(".jsonl.zst"))
+        # Exercise the real import path on interpreters with either decoder.
+        with mock.patch.dict(sys.modules, {"compression": None, "zstandard": None}):
+            result = self.read()
+            self.assertIn("zstd_unavailable", result.issues.values())
+            self.assertFalse(result.chats)
             self.history.unlink()
             result = self.read()
             self.assertIn("zstd_unavailable", result.issues.values())
@@ -138,6 +139,14 @@ class HistoryTests(Case):
         )
 
     def test_wal_active(self):
+        # The visible log agrees with the WAL commit, not the uncommitted row.
+        messages = [("user", "已提交的新值"), *self.before[1:]]
+        self.write(A, self.path, 0, self.base, messages, T)
+        sql(
+            self.history,
+            "update thread_items set item_json=? where rollout_ordinal=1",
+            (json.dumps(item(*self.before[0])),),
+        )
         with contextlib.closing(sqlite3.connect(self.history)) as writer:
             writer.execute("pragma journal_mode=wal").fetchone()
             writer.execute(

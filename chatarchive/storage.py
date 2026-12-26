@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import re
+import tempfile
 from pathlib import Path
 
 from .collect import Chat, Scan
@@ -204,5 +205,162 @@ def save(result: Scan, path: Path, home: Path):
                 previous=sha(old_index) if old_index is not None else None,
             )
         if read(index) != build_index(load_pages(chats)):
+            raise Problem("readback")
+    return stats
+
+
+def _existing(root):
+    """Read an archive without creating directories or acquiring a write lock."""
+    base = root
+    for name in ("Chat-Archive", "Codex-Work"):
+        if not present(base / name):
+            return {}, None
+        base = child(base, name, create=False)
+    pages = (
+        load_pages(child(base, "Chats", create=False))
+        if present(base / "Chats")
+        else {}
+    )
+    index = base / "Index.md"
+    raw = read(index) if present(index) else None
+    if raw is not None:
+        unseal(raw)
+    if (raw is not None or pages) and raw != build_index(pages):
+        raise Problem("index_changed")
+    return pages, raw
+
+
+def _compatible(old, chat, tail):
+    if (old.parent, old.keep) != (chat.parent, chat.keep):
+        return False
+    # Even with an unchanged number, inserting before a continuation cut
+    # changes which messages its child inherits.
+    if tail and old.messages[: tail.keep] != chat.messages[: tail.keep]:
+        return False
+    # Membership consumes the iterator through each match. This checks order
+    # and multiplicity, including identical messages at the same millisecond.
+    remaining = iter(chat.messages)
+    return all(message in remaining for message in old.messages)
+
+
+def _compare(result, pages):
+    selected = {chat.code: chat for chat in result.chats}
+    if len(selected) != len(result.chats):
+        raise Problem("duplicate_identity")
+    stats = collections.Counter(
+        matched=0,
+        new=0,
+        repairable=0,
+        conflicts=0,
+        retained=len(pages.keys() - selected.keys()),
+        missing_messages=0,
+        created=0,
+        updated=0,
+        backups=0,
+    )
+    tails = {}
+    for page in pages.values():
+        if page.parent:
+            if page.parent in tails:
+                raise Problem("broken_link")
+            tails[page.parent] = page
+    children = collections.Counter(c.parent for c in selected.values() if c.parent)
+    changes = {}
+    for code, chat in selected.items():
+        old = pages.get(code)
+        if chat.parent:
+            parent = selected.get(chat.parent)
+            prior = tails.get(chat.parent)
+            if (
+                not parent
+                or parent.parent
+                or not 0 < chat.keep <= len(parent.messages)
+                or children[chat.parent] != 1
+                or (prior and prior.code != code)
+            ):
+                stats["conflicts"] += 1
+                continue
+        if old and not _compatible(old, chat, tails.get(code)):
+            stats["conflicts"] += 1
+        elif old == chat:
+            stats["matched"] += 1
+        else:
+            if parse(render(chat), code) != chat:
+                raise Problem("roundtrip")
+            changes[code] = chat
+            stats["repairable" if old else "new"] += 1
+            stats["missing_messages"] += len(chat.messages) - (
+                len(old.messages) if old else 0
+            )
+    return stats, changes
+
+
+def audit(result: Scan, path: Path, home: Path):
+    """Compare the selected source messages with sealed pages. Never write."""
+    pages, _ = _existing(validate_root(path, home))
+    stats, _ = _compare(result, pages)
+    return stats
+
+
+def _backup(base, pages, changes, old_index):
+    if old_index is None:
+        return 0
+    directory = child(base, "Backups")
+    # Create a different private folder even for simultaneous same-second runs.
+    batch = Path(tempfile.mkdtemp(prefix="repair-", dir=directory))
+    atomic(batch / "Index.md", old_index)
+    replaced = changes.keys() & pages.keys()
+    if replaced:
+        dest = child(batch, "Chats")
+        for code in sorted(replaced):
+            # parse() checked byte-for-byte equality with render() on load.
+            atomic(dest / (code + ".md"), render(pages[code]))
+    return len(replaced) + 1
+
+
+def repair(result: Scan, path: Path, home: Path):
+    """Explicitly fill gaps. Ordinary save() remains prefix-only."""
+    if (
+        result.issues
+        or result.stats.get("database_only")
+        or result.stats.get("compressed_database_only")
+    ):
+        raise Problem("incomplete_source")
+    root = validate_root(path, home)
+    pages, old_index = _existing(root)
+    stats, changes = _compare(result, pages)
+    if stats["conflicts"]:
+        raise Problem("source_changed")
+    if not changes:
+        return stats
+    expected = {**pages, **changes}
+    new_index = build_index(expected)
+    base, chats = destination(root, True)
+    with locked(base / ".lock"):
+        if _existing(root) != (pages, old_index):
+            raise Problem("changed")
+        ignore = base / ".gitignore"
+        if not present(ignore):
+            atomic(ignore, b"*\n")
+        stats["backups"] = _backup(base, pages, changes, old_index)
+        # Recheck even untouched pages after backup, before the first write.
+        # Each atomic replacement also checks its own expected digest.
+        if _existing(root) != (pages, old_index):
+            raise Problem("changed")
+        for code, chat in changes.items():
+            old = pages.get(code)
+            atomic(
+                chats / (code + ".md"),
+                render(chat),
+                previous=sha(render(old)) if old else None,
+            )
+            stats["updated" if old else "created"] += 1
+        if old_index != new_index:
+            atomic(
+                base / "Index.md",
+                new_index,
+                previous=sha(old_index) if old_index is not None else None,
+            )
+        if _existing(root) != (expected, new_index):
             raise Problem("readback")
     return stats
